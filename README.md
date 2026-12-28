@@ -5,9 +5,9 @@
 MemLite is a small memory cleaner for Windows 11. It clears the file cache Windows keeps in RAM and takes back memory from apps that aren't using it. It is one 400 KB program written in Rust, and it uses about 2.5 MB of memory itself.
 
 <p align="center">
-  <img src="assets/panel-dark.png" alt="MemLite panel in dark mode, showing memory as squares split into in use, cache and empty" width="340">
+  <img src="assets/panel-dark.png" alt="MemLite panel in dark mode, showing memory as squares split into in use, cache and empty" width="47%">
   &nbsp;&nbsp;
-  <img src="assets/panel-light.png" alt="MemLite panel in light mode" width="340">
+  <img src="assets/panel-light.png" alt="MemLite panel in light mode" width="47%">
 </p>
 
 ## See the cache go
