@@ -10,10 +10,16 @@ MemLite is a small memory cleaner for Windows 11. It clears the file cache Windo
   <img src="assets/panel-light.png" alt="MemLite panel in light mode" width="47%">
 </p>
 
+## Download
+
+Get **MemLite.exe** from the [latest release](https://github.com/1clxrnce/MemLite/releases/latest) and open it. There is nothing to install.
+
+The program is not code-signed, so Windows may show a "Windows protected your PC" warning. If you would rather not run it, you can [build it yourself](#build-it).
+
 ## See the cache go
 
 <p align="center">
-  <img src="assets/cache.svg" alt="Illustration of memory before and after a clean. The grey cache squares are almost all gone afterwards." width="100%">
+  <img src="assets/cache.svg" alt="A real clean. Before: 5.6 GB in use and 2.1 GB of cache. After: 3.0 GB in use and 20 MB of cache." width="100%">
 </p>
 
 The panel draws your memory as 80 squares. On an 8 GB PC, each one is about 100 MB.
@@ -24,7 +30,7 @@ The panel draws your memory as 80 squares. On an 8 GB PC, each one is about 100 
 | Grey | Cache: files Windows keeps in RAM in case they are needed again | Mostly gone |
 | Faint | Empty | More |
 
-When it finishes, the panel tells you how much was freed and how much of the cache was cleared. (The banner and the picture above are illustrations. The panel shows your real numbers.)
+When it finishes, the panel tells you how much was freed and how much of the cache was cleared. The picture above is drawn from a real clean on an 8 GB laptop. The banner is an illustration.
 
 ## What Clean now clears
 
@@ -44,10 +50,11 @@ Seven steps, in this order:
 
 Full cleans on a laptop with 8 GB of RAM, in everyday use:
 
-| Available before | Right after | One minute later |
-|---|---|---|
-| 4.0 GB | 5.6 GB | 4.6 GB |
-| 3.8 GB | 5.4 GB | 4.1 GB |
+| Available before | Right after | One minute later | Cache cleared |
+|---|---|---|---|
+| 2.2 GB | **4.8 GB** | 3.6 GB | **2.1 GB down to 20 MB** |
+| 4.0 GB | 5.6 GB | 4.6 GB | Not recorded |
+| 3.8 GB | 5.4 GB | 4.1 GB | Not recorded |
 
 Some memory always comes back, because apps reload what they need. Windows also counts cache as available memory, so clearing it does not raise that number by itself. Apps may open a little slower right after a full clean.
 
