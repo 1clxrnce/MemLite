@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  Free, about 420 KB, for Windows 11. Nothing to install: just open it.<br>
+  Free, about 440 KB, for Windows 11. Nothing to install: just open it.<br>
   <a href="https://github.com/1clxrnce/MemLite/releases">All versions</a>
 </p>
 
@@ -20,7 +20,8 @@
 
 - **Clears the cache** that Windows keeps in memory, and takes back memory from idle apps.
 - **Shows you the result**, with your memory drawn as squares: in use, cache and empty.
-- **Cleans by itself** when memory runs low, without touching the app you're using.
+- **Cleans by itself** when memory runs low, without touching the app you're using. In full-screen games and videos it waits until you're done.
+- **Skips the apps you choose**, from a list of what's running.
 - **Stays small**, using about 2.5 MB of memory.
 - **Updates in one click**, with the Update button at the bottom of the panel.
 
@@ -35,7 +36,7 @@ On an 8 GB laptop, available memory went from **2.2 GB to 4.8 GB**. A minute lat
 ## How to use it
 
 1. Open `MemLite.exe` and allow administrator access. Windows requires it for clearing memory.
-2. Click the MemLite icon by the clock, then **Clean now**. You can also middle-click the icon.
+2. Click the MemLite icon by the clock, then **Clean now**. You can also middle-click the icon, or press **Ctrl+Alt+K** from anywhere. Change those keys or turn them off in the panel.
 3. Turn on **Start with Windows** if you want to keep it running.
 
 If Windows shows "Windows protected your PC", it is because the program isn't code-signed. Choose **More info**, then **Run anyway**, or build it yourself below.
@@ -54,6 +55,8 @@ If Windows shows "Windows protected your PC", it is because the program isn't co
 7. Unsaved file data on each fixed drive, written to disk
 
 **Clean automatically** is gentler. It skips the app in front and keeps most of the cache.
+
+Apps on your **Never clean** list keep their own memory in both. The file cache is shared by everything, so it is still cleared.
 
 </details>
 

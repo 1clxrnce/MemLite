@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::*,
     System::{
         Diagnostics::ToolHelp::*, Memory::SetSystemFileCacheSize, ProcessStatus::*,
-        SystemInformation::*, IO::DeviceIoControl, Threading::*,
+        RemoteDesktop::ProcessIdToSessionId, SystemInformation::*, IO::DeviceIoControl, Threading::*,
     },
 };
 
@@ -76,8 +76,8 @@ unsafe fn memory_list(mut command: i32) -> i32 {
     NtSetSystemInformation(MEMORY_LIST, &mut command as *mut _ as *mut c_void, 4)
 }
 
-/// Lower-case image name of a process, e.g. "firefox.exe".
-pub fn process_name(pid: u32) -> Option<String> {
+/// Lower-case path of a process and the memory that only it uses.
+fn inspect(pid: u32) -> Option<(String, usize)> {
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -86,12 +86,59 @@ pub fn process_name(pid: u32) -> Option<String> {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        K32GetProcessMemoryInfo(h, &mut c, size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
         CloseHandle(h);
-        if ok == 0 {
-            return None;
-        }
-        wide_to_lower(&buf).rsplit('\\').next().map(str::to_string)
+        (ok != 0).then(|| (wide_to_lower(&buf), c.PagefileUsage))
     }
+}
+
+/// Lower-case image name of a process, e.g. "firefox.exe".
+pub fn process_name(pid: u32) -> Option<String> {
+    inspect(pid)?.0.rsplit('\\').next().map(str::to_string)
+}
+
+/// Smaller programs are helpers nobody would look for in a list.
+const MIN_LISTED_BYTES: usize = 20 << 20;
+
+/// Names of the signed-in user's running apps, largest first. Leaves out Windows itself.
+pub fn running_apps() -> Vec<String> {
+    let mut found: Vec<(String, usize)> = Vec::new();
+    unsafe {
+        let mut buf = [0u16; 260];
+        GetWindowsDirectoryW(buf.as_mut_ptr(), 260);
+        let windows = wide_to_lower(&buf) + "\\";
+        let session = |pid: u32| {
+            let mut s = u32::MAX;
+            ProcessIdToSessionId(pid, &mut s);
+            s
+        };
+        let (me, ours) = (GetCurrentProcessId(), session(GetCurrentProcessId()));
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Vec::new();
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut e);
+        while more != 0 {
+            let pid = e.th32ProcessID;
+            if pid > 4 && pid != me && session(pid) == ours {
+                if let Some((path, bytes)) = inspect(pid).filter(|(p, _)| !p.starts_with(&windows)) {
+                    let name = path.rsplit('\\').next().unwrap_or_default();
+                    match found.iter_mut().find(|(n, _)| n == name) {
+                        Some((_, total)) => *total += bytes,
+                        None => found.push((name.to_string(), bytes)),
+                    }
+                }
+            }
+            more = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    found.retain(|(_, bytes)| *bytes >= MIN_LISTED_BYTES);
+    found.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    found.into_iter().map(|(name, _)| name).collect()
 }
 
 /// Trimming these causes stutter or audio glitches, or pushes compressed memory to disk.

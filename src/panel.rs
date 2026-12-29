@@ -4,7 +4,7 @@
 //!
 //! The centrepiece is the machine's memory as 80 squares, filled column by column.
 //! Twenty columns make each one 5%, so the auto-clean level is a whole number of them.
-use crate::{clean, size, startup, update, w, Cmd, State};
+use crate::{clean, hotkey, size, startup, update, w, Cmd, State};
 use std::{
     mem::size_of,
     ptr::{null, null_mut},
@@ -30,8 +30,15 @@ static HOVER: AtomicI32 = AtomicI32::new(-1);
 static FOCUS: AtomicI32 = AtomicI32::new(-1);
 static STARTS: AtomicBool = AtomicBool::new(false);
 static GLASS: AtomicBool = AtomicBool::new(false);
-static APP: Mutex<String> = Mutex::new(String::new());
-static ANIM: Mutex<Anim> = Mutex::new(Anim { used: 0.0, cached: 0.0, level: 15.0, on: [0.0; 4] });
+/// The "Never clean" page is showing, and which of its apps is at the top.
+static LISTING: AtomicBool = AtomicBool::new(false);
+static SCROLL: AtomicI32 = AtomicI32::new(0);
+static WHEEL: AtomicI32 = AtomicI32::new(0);
+static APPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Waiting for new shortcut keys, and what to say meanwhile.
+static ASKING: AtomicBool = AtomicBool::new(false);
+static PROMPT: Mutex<&str> = Mutex::new("");
+static ANIM: Mutex<Anim> = Mutex::new(Anim { used: 0.0, cached: 0.0, level: 15.0, on: [0.0; 3] });
 
 const FRAME: usize = 2;
 const WIDTH: f32 = 340.0;
@@ -44,6 +51,10 @@ const ROWS_TOP: f32 = 288.0;
 const ROW: f32 = 40.0;
 const SEGMENT: f32 = 38.0;
 const UPDATE_WIDTH: f32 = 72.0;
+const KEYS_WIDTH: f32 = 124.0;
+const HEIGHT: f32 = ROWS_TOP + 7.0 * ROW + 12.0;
+const LIST_TOP: f32 = 84.0;
+const LIST_ROWS: usize = ((HEIGHT - LIST_TOP - 12.0) / ROW) as usize;
 const CACHE_SHADE: f32 = 0.42;
 
 const REGULAR: &str = "Segoe UI Variable Text";
@@ -57,7 +68,7 @@ struct Box2 { x: f32, y: f32, w: f32, h: f32 }
 struct Theme { bg: u32, text: u32, dim: u32, accent: u32, on_accent: u32, warn: u32 }
 
 /// What is on screen right now; each frame moves it towards the real state.
-struct Anim { used: f32, cached: f32, level: f32, on: [f32; 4] }
+struct Anim { used: f32, cached: f32, level: f32, on: [f32; 3] }
 
 // ---- drawing ----
 
@@ -219,10 +230,9 @@ fn cells() -> (f32, f32) {
     (part(m.total - m.avail), part(m.total - m.avail + m.cache))
 }
 
-/// Switch positions: automatic, never clean, notify, startup.
-fn switches(st: &State) -> [f32; 4] {
-    let kept = st.excluded.contains(&*APP.lock().unwrap());
-    [st.auto > 0, kept, st.notify, STARTS.load(Relaxed)].map(|b| b as u8 as f32)
+/// Switch positions: automatic, notify, startup.
+fn switches(st: &State) -> [f32; 3] {
+    [st.auto > 0, st.notify, STARTS.load(Relaxed)].map(|b| b as u8 as f32)
 }
 
 /// Moves one frame closer to the real state. False once everything has arrived.
@@ -262,10 +272,13 @@ fn rows() -> Vec<(Cmd, &'static str, String)> {
         (Cmd::ToggleAuto, "\u{E823}", "Clean automatically".to_string()),
         (Cmd::Level(0), "", "Start below".into()),
     ];
-    let app = APP.lock().unwrap();
-    if !app.is_empty() {
-        r.push((Cmd::Exclude, "\u{E72E}", format!("Never clean {}", app.trim_end_matches(".exe"))));
-    }
+    r.push((Cmd::Apps, "\u{E72E}", "Never clean".into()));
+    let keys = match (ASKING.load(Relaxed), hotkey::taken()) {
+        (true, _) => *PROMPT.lock().unwrap(),
+        (_, true) => "Taken by another app",
+        _ => "Shortcut to clean",
+    };
+    r.push((Cmd::Keys, "\u{E765}", keys.into()));
     r.push((Cmd::ToggleNotify, "\u{EA8F}", "Notify me after cleaning".into()));
     r.push((Cmd::ToggleStartup, "\u{E7F4}", "Start with Windows".into()));
     r.push((Cmd::Update, "\u{E895}", update::status()));
@@ -274,6 +287,14 @@ fn rows() -> Vec<(Cmd, &'static str, String)> {
 
 /// Everything clickable, in tab order, in unscaled units.
 fn targets() -> Vec<(Cmd, Box2)> {
+    if LISTING.load(Relaxed) {
+        let top = SCROLL.load(Relaxed) as f32;
+        let row = |i: usize| Box2 { x: PAD - 10.0, y: LIST_TOP + (i as f32 - top) * ROW, w: WIDTH - 2.0 * PAD + 20.0, h: ROW };
+        let apps = APPS.lock().unwrap().len();
+        return std::iter::once((Cmd::Back, Box2 { x: PAD - 10.0, y: 12.0, w: 118.0, h: 28.0 }))
+            .chain((0..apps).map(|i| (Cmd::Exclude(i), row(i))))
+            .collect();
+    }
     let mut t = vec![
         (Cmd::Exit, Box2 { x: WIDTH - PAD - 36.0, y: 12.0, w: 46.0, h: 28.0 }),
         (Cmd::Clean, Box2 { x: PAD, y: BUTTON_TOP, w: WIDTH - 2.0 * PAD, h: 40.0 }),
@@ -284,6 +305,14 @@ fn targets() -> Vec<(Cmd, Box2)> {
             for (n, p) in [10, 15, 20, 25].into_iter().enumerate() {
                 t.push((Cmd::Level(p), Box2 { x: WIDTH - PAD - SEGMENT * (4 - n) as f32, y: y + 6.0, w: SEGMENT, h: 28.0 }));
             }
+        } else if let Cmd::Keys = cmd {
+            let right = |x: f32, w: f32| Box2 { x: WIDTH - PAD - x, y: y + 6.0, w, h: 28.0 };
+            if ASKING.load(Relaxed) {
+                t.push((Cmd::KeysOff, right(130.0, 66.0)));
+                t.push((Cmd::Keys, right(60.0, 60.0)));
+            } else {
+                t.push((Cmd::Keys, right(KEYS_WIDTH, KEYS_WIDTH)));
+            }
         } else if let Cmd::Update = cmd {
             t.push((cmd, Box2 { x: WIDTH - PAD - UPDATE_WIDTH, y: y + 6.0, w: UPDATE_WIDTH, h: 28.0 }));
         } else {
@@ -293,10 +322,78 @@ fn targets() -> Vec<(Cmd, Box2)> {
     t
 }
 
+/// False for apps scrolled out of the list.
+fn visible(cmd: Cmd, b: Box2) -> bool {
+    !matches!(cmd, Cmd::Exclude(_)) || (b.y >= LIST_TOP && b.y < LIST_TOP + LIST_ROWS as f32 * ROW)
+}
+
+/// Moves the list by some rows, staying within it.
+fn scroll(by: i32) {
+    let last = APPS.lock().unwrap().len().saturating_sub(LIST_ROWS) as i32;
+    SCROLL.store((SCROLL.load(Relaxed) + by).clamp(0, last), Relaxed);
+}
+
 fn hit(lp: LPARAM) -> i32 {
     let s = scale();
     let (x, y) = ((lp as i16) as f32 / s, ((lp >> 16) as i16) as f32 / s);
-    targets().iter().position(|(_, b)| x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h).map_or(-1, |i| i as i32)
+    targets().iter().position(|&(cmd, b)| visible(cmd, b) && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h).map_or(-1, |i| i as i32)
+}
+
+/// An on/off switch at the right end of a row; `on` runs from 0 to 1.
+fn switch(c: &mut Canvas, t: &Theme, s: f32, y: f32, on: f32, over: bool) {
+    let sw = Box2 { x: (WIDTH - PAD - 40.0) * s, y: (y + 10.0) * s, w: 40.0 * s, h: 20.0 * s };
+    c.fill(sw, sw.h / 2.0, t.text, 0.08 * (1.0 - on));
+    c.outline(sw, sw.h / 2.0, s, t.dim, 0.8 * (1.0 - on));
+    c.fill(sw, sw.h / 2.0, t.accent, on);
+    let k = if over { 14.0 } else { 12.0 } * s;
+    let cx = sw.x + sw.h / 2.0 + (sw.w - sw.h) * on;
+    let knob = Box2 { x: cx - k / 2.0, y: sw.y + (sw.h - k) / 2.0, w: k, h: k };
+    c.fill(knob, k / 2.0, if on > 0.5 { t.on_accent } else { t.dim }, 1.0);
+}
+
+/// "lenovo toolkit.exe" as "Lenovo Toolkit".
+fn title(app: &str) -> String {
+    let mut start = true;
+    let upper = |ch: char| {
+        let first = std::mem::replace(&mut start, ch == ' ');
+        if first { ch.to_ascii_uppercase() } else { ch }
+    };
+    app.trim_end_matches(".exe").chars().map(upper).collect()
+}
+
+/// The "Never clean" page.
+unsafe fn draw_list(c: &mut Canvas, t: &Theme, s: f32) {
+    let rc = |x: f32, y: f32, w: f32, h: f32| RECT { left: (x * s) as i32, top: (y * s) as i32, right: ((x + w) * s) as i32, bottom: ((y + h) * s) as i32 };
+    let px = |v: f32| (v * s).round() as i32;
+    let excluded = crate::state().excluded;
+    let apps = APPS.lock().unwrap().clone();
+    let (hover, focus) = (HOVER.load(Relaxed), FOCUS.load(Relaxed));
+    let note = if apps.is_empty() { "No apps are open right now." } else { "MemLite leaves the memory of these apps alone." };
+    c.text(note, rc(PAD, 48.0, WIDTH - 2.0 * PAD, 24.0), px(12.0), REGULAR, t.dim, DT_LEFT);
+    for (i, (cmd, b)) in targets().into_iter().enumerate() {
+        if !visible(cmd, b) {
+            continue;
+        }
+        let over = hover == i as i32;
+        let area = Box2 { x: b.x * s, y: b.y * s, w: b.w * s, h: b.h * s };
+        if over { c.fill(area, 6.0 * s, t.text, 0.06) }
+        if let Cmd::Exclude(n) = cmd {
+            c.text(&title(&apps[n]), rc(PAD, b.y, 240.0, ROW), px(13.0), REGULAR, t.text, DT_LEFT | DT_END_ELLIPSIS);
+            switch(c, t, s, b.y, excluded.contains(&apps[n]) as u8 as f32, over);
+        } else {
+            c.text("\u{E72B}", rc(PAD, b.y, 16.0, b.h), px(12.0), ICONS, t.text, DT_LEFT);
+            c.text("Never clean", rc(PAD + 22.0, b.y, 100.0, b.h), px(13.0), SEMIBOLD, t.text, DT_LEFT);
+        }
+        if focus == i as i32 {
+            c.outline(area, 6.0 * s, 2.0 * s, t.text, 1.0);
+        }
+    }
+    if apps.len() > LIST_ROWS {
+        let track = LIST_ROWS as f32 * ROW;
+        let part = |rows: usize| rows as f32 / apps.len() as f32 * track;
+        let bar = Box2 { x: (WIDTH - 6.0) * s, y: (LIST_TOP + part(SCROLL.load(Relaxed) as usize)) * s, w: 3.0 * s, h: part(LIST_ROWS) * s };
+        c.fill(bar, 1.5 * s, t.text, 0.35);
+    }
 }
 
 unsafe fn draw(c: &mut Canvas) {
@@ -315,6 +412,9 @@ unsafe fn draw(c: &mut Canvas) {
     let clear = Box2 { x: 0.0, y: 0.0, w: c.w as f32, h: c.h as f32 };
     c.pixels().fill(0);
     c.fill(clear, 0.0, t.bg, if GLASS.load(Relaxed) { 0.68 } else { 1.0 });
+    if LISTING.load(Relaxed) {
+        return draw_list(c, &t, s);
+    }
 
     c.text("MemLite", rc(PAD, 12.0, 200.0, 28.0), px(13.0), SEMIBOLD, t.text, DT_LEFT);
     let wide = c.text(&size(m.avail), rc(PAD, 44.0, 220.0, 54.0), px(40.0), DISPLAY, t.text, DT_LEFT);
@@ -369,7 +469,7 @@ unsafe fn draw(c: &mut Canvas) {
 
     c.fill(bx(0.0, 276.0, WIDTH, 1.0), 0.0, t.text, 0.09);
 
-    let mut switch = 0;
+    let mut on = a.on.iter();
     for (i, (cmd, b)) in targets().into_iter().enumerate() {
         let over = hover == i as i32;
         let b2 = bx(b.x, b.y, b.w, b.h);
@@ -387,10 +487,26 @@ unsafe fn draw(c: &mut Canvas) {
                 }
                 c.text("Clean now", label, px(14.0), SEMIBOLD, if st.busy { t.dim } else { t.on_accent }, DT_CENTER);
             }
-            Cmd::Update => {
-                let busy = update::busy();
+            Cmd::Update | Cmd::Keys | Cmd::KeysOff => {
+                let busy = matches!(cmd, Cmd::Update) && update::busy();
+                let name = match cmd {
+                    Cmd::Update => "Update".into(),
+                    Cmd::KeysOff => "Turn off".into(),
+                    _ if ASKING.load(Relaxed) => "Cancel".into(),
+                    _ => hotkey::name().unwrap_or("Choose keys".into()),
+                };
                 c.fill(b2, 7.0 * s, t.text, if over && !busy { 0.15 } else { 0.08 });
-                c.text("Update", label, px(12.0), SEMIBOLD, if busy { t.dim } else { t.text }, DT_CENTER);
+                c.text(&name, label, px(12.0), SEMIBOLD, if busy { t.dim } else { t.text }, DT_CENTER);
+            }
+            Cmd::Apps => {
+                if over { c.fill(b2, 6.0 * s, t.text, 0.06) }
+                let count = match st.excluded.len() {
+                    0 => "None".into(),
+                    1 => "1 app".into(),
+                    n => format!("{n} apps"),
+                };
+                c.text(&count, rc(WIDTH - PAD - 100.0, b.y, 82.0, b.h), px(12.0), REGULAR, t.dim, DT_RIGHT);
+                c.text("\u{E76C}", rc(WIDTH - PAD - 14.0, b.y, 14.0, b.h), px(11.0), ICONS, t.dim, DT_RIGHT);
             }
             Cmd::Level(p) => {
                 if p == 10 {
@@ -405,20 +521,8 @@ unsafe fn draw(c: &mut Canvas) {
                 c.text(&format!("{p}%"), label, px(12.0), if picked { SEMIBOLD } else { REGULAR }, ink, DT_CENTER);
             }
             _ => {
-                if matches!(cmd, Cmd::ToggleNotify) && switch == 1 {
-                    switch = 2; // no app row this time
-                }
-                let on = a.on[switch.min(3)];
-                switch += 1;
                 if over { c.fill(b2, 6.0 * s, t.text, 0.06) }
-                let sw = bx(WIDTH - PAD - 40.0, b.y + 10.0, 40.0, 20.0);
-                c.fill(sw, sw.h / 2.0, t.text, 0.08 * (1.0 - on));
-                c.outline(sw, sw.h / 2.0, s, t.dim, 0.8 * (1.0 - on));
-                c.fill(sw, sw.h / 2.0, t.accent, on);
-                let k = if over { 14.0 } else { 12.0 } * s;
-                let cx = sw.x + sw.h / 2.0 + (sw.w - sw.h) * on;
-                let knob = Box2 { x: cx - k / 2.0, y: sw.y + (sw.h - k) / 2.0, w: k, h: k };
-                c.fill(knob, k / 2.0, if on > 0.5 { t.on_accent } else { t.dim }, 1.0);
+                switch(c, &t, s, b.y, *on.next().unwrap_or(&0.0), over);
             }
         }
         if focus == i as i32 {
@@ -435,6 +539,7 @@ unsafe fn draw(c: &mut Canvas) {
         c.text(&label, rc(PAD + 32.0, y, match cmd {
             Cmd::Level(_) => 100.0,
             Cmd::Update => 188.0,
+            Cmd::Keys => 136.0,
             _ => 215.0,
         }, ROW), px(13.0), REGULAR, ink, DT_LEFT | DT_END_ELLIPSIS);
     }
@@ -479,7 +584,8 @@ pub unsafe fn open(owner: HWND) {
     FOCUS.store(-1, Relaxed);
     STARTS.store(startup::enabled(), Relaxed);
     update::reset();
-    *APP.lock().unwrap() = crate::ACTIVE_APP.lock().unwrap().clone();
+    LISTING.store(false, Relaxed);
+    ASKING.store(false, Relaxed);
 
     let st = crate::state();
     let mut a = Anim { used: 0.0, cached: 0.0, level: st.level as f32, on: switches(&st) };
@@ -498,7 +604,7 @@ pub unsafe fn open(owner: HWND) {
     RegisterClassW(&wc); // fails harmlessly when already registered
 
     let s = scale();
-    let (cw, ch) = ((WIDTH * s) as i32, ((ROWS_TOP + rows().len() as f32 * ROW + 12.0) * s) as i32);
+    let (cw, ch) = ((WIDTH * s) as i32, (HEIGHT * s) as i32);
     let mut area: RECT = std::mem::zeroed();
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut _ as _, 0);
     let gap = (12.0 * s) as i32;
@@ -529,10 +635,81 @@ pub unsafe fn open(owner: HWND) {
 
 unsafe fn activate(i: i32) {
     let Some(&(cmd, _)) = targets().get(i.max(0) as usize).filter(|_| i >= 0) else { return };
-    let app = APP.lock().unwrap().clone();
-    crate::command(OWNER.load(Relaxed) as HWND, cmd, &app);
+    let owner = OWNER.load(Relaxed) as HWND;
+    let asking = ASKING.load(Relaxed);
+    if asking && !matches!(cmd, Cmd::KeysOff) {
+        stop_asking();
+    }
+    match cmd {
+        Cmd::Apps | Cmd::Back => turn_page(matches!(cmd, Cmd::Apps)),
+        Cmd::KeysOff => {
+            ASKING.store(false, Relaxed);
+            hotkey::set(owner, 0);
+        }
+        Cmd::Keys if !asking => {
+            // Let go of the current keys, so pressing them again reaches this window.
+            hotkey::release(owner);
+            *PROMPT.lock().unwrap() = "Press new keys";
+            ASKING.store(true, Relaxed);
+        }
+        Cmd::Keys => {}
+        _ => {
+            let app = match cmd {
+                Cmd::Exclude(n) => APPS.lock().unwrap()[n].clone(),
+                _ => String::new(),
+            };
+            crate::command(owner, cmd, &app);
+        }
+    }
     if matches!(cmd, Cmd::ToggleStartup) {
         STARTS.store(startup::enabled(), Relaxed);
+    }
+    refresh();
+}
+
+/// Goes to the "Never clean" page or back. Apps already on the list come first, open or
+/// not, so they can always be taken off.
+fn turn_page(list: bool) {
+    if list {
+        let mut apps = crate::state().excluded;
+        apps.sort();
+        for app in clean::running_apps() {
+            if !apps.contains(&app) {
+                apps.push(app);
+            }
+        }
+        *APPS.lock().unwrap() = apps;
+    }
+    LISTING.store(list, Relaxed);
+    SCROLL.store(0, Relaxed);
+    HOVER.store(-1, Relaxed);
+    // Keep a keyboard user's place: the first app, or the row they came from.
+    if FOCUS.load(Relaxed) >= 0 {
+        let at = targets().iter().position(|(c, _)| matches!(c, Cmd::Apps | Cmd::Exclude(_))).unwrap_or(0);
+        FOCUS.store(at as i32, Relaxed);
+    }
+}
+
+unsafe fn stop_asking() {
+    if ASKING.swap(false, Relaxed) {
+        hotkey::apply(OWNER.load(Relaxed) as HWND);
+    }
+}
+
+/// A key press while waiting for a new shortcut.
+unsafe fn choose_keys(vk: u32) {
+    if vk == VK_ESCAPE as u32 {
+        stop_asking();
+    } else if !hotkey::is_modifier(vk) {
+        let keys = hotkey::pressed(vk);
+        let owner = OWNER.load(Relaxed) as HWND;
+        if !hotkey::allowed(keys) {
+            *PROMPT.lock().unwrap() = "Try Ctrl+Alt+a letter";
+        } else if hotkey::set(owner, keys) {
+            ASKING.store(false, Relaxed);
+        } else {
+            *PROMPT.lock().unwrap() = "Taken, try others";
+        }
     }
     refresh();
 }
@@ -574,17 +751,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             FOCUS.store(-1, Relaxed);
             activate(hit(lp));
         }
+        WM_KEYDOWN | WM_SYSKEYDOWN if ASKING.load(Relaxed) => choose_keys(wp as u32),
+        WM_SYSKEYUP => {} // letting go of Alt would otherwise look for a menu bar
+        WM_MOUSEWHEEL if LISTING.load(Relaxed) => {
+            // Touchpads send many small steps, so carry over what is less than a row.
+            let turned = WHEEL.load(Relaxed) + (wp >> 16) as i16 as i32;
+            WHEEL.store(turned % 60, Relaxed);
+            scroll(-turned / 60);
+            HOVER.store(-1, Relaxed);
+            refresh();
+        }
         WM_KEYDOWN => {
             let n = targets().len() as i32;
             let f = FOCUS.load(Relaxed);
             let back = wp as u16 == VK_UP || wp as u16 == VK_LEFT || (wp as u16 == VK_TAB && GetKeyState(VK_SHIFT as i32) < 0);
             match wp as u16 {
+                VK_ESCAPE if LISTING.load(Relaxed) => {
+                    turn_page(false);
+                    refresh();
+                }
                 VK_ESCAPE => close(),
                 VK_RETURN | VK_SPACE => activate(f),
                 VK_TAB | VK_DOWN | VK_RIGHT | VK_UP | VK_LEFT => {
                     // Start on "Clean now" rather than "Exit".
-                    let next = if f < 0 { 1 } else if back { (f + n - 1) % n } else { (f + 1) % n };
+                    let next = if f < 0 { 1.min(n - 1) } else if back { (f + n - 1) % n } else { (f + 1) % n };
                     FOCUS.store(next, Relaxed);
+                    if LISTING.load(Relaxed) && next > 0 {
+                        let above = next - 1 - SCROLL.load(Relaxed);
+                        scroll(above.min(0) + (above - LIST_ROWS as i32 + 1).max(0));
+                    }
                     refresh();
                 }
                 _ => {}
@@ -594,6 +789,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
         WM_DESTROY => {
+            stop_asking();
             PANEL.store(0, Relaxed);
             CLOSED_AT.store(GetTickCount64(), Relaxed);
         }

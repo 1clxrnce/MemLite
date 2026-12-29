@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! MemLite: a tiny tray memory cleaner.
 mod clean;
+mod hotkey;
 mod panel;
 mod startup;
 mod update;
@@ -33,9 +34,9 @@ const MAX_COOLDOWN: u64 = 60 * MIN;
 /// An auto clean that gains less than this doubles the wait before the next one.
 const WORTHWHILE: i64 = 200 << 20;
 
-/// What the panel can ask for.
+/// Everything clickable in the panel. The panel handles moving between its own pages.
 #[derive(Clone, Copy)]
-pub enum Cmd { Clean, ToggleAuto, Level(u32), Exclude, ToggleNotify, ToggleStartup, Update, Exit }
+pub enum Cmd { Clean, ToggleAuto, Level(u32), Apps, Back, Exclude(usize), Keys, KeysOff, ToggleNotify, ToggleStartup, Update, Exit }
 
 static AUTO_PCT: AtomicU32 = AtomicU32::new(15);
 static NOTIFY: AtomicBool = AtomicBool::new(true);
@@ -50,7 +51,7 @@ static ICON: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CACHE_CLEARED: AtomicU64 = AtomicU64::new(0);
 static LAST: Mutex<String> = Mutex::new(String::new());
-pub static ACTIVE_APP: Mutex<String> = Mutex::new(String::new());
+static ACTIVE_APP: Mutex<String> = Mutex::new(String::new());
 static EXCLUDED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub fn w(s: &str) -> Vec<u16> {
@@ -98,7 +99,7 @@ fn load(name: &str) -> Option<String> {
     }
 }
 
-fn save(name: &str, value: &str) {
+pub fn save(name: &str, value: &str) {
     let v = w(value);
     unsafe {
         RegSetKeyValueW(
@@ -115,6 +116,7 @@ fn load_settings() {
             LEVEL.store(p, Relaxed);
         }
     }
+    hotkey::load(load("Shortcut"));
     NOTIFY.store(load("Notify").as_deref() != Some("0"), Relaxed);
     *EXCLUDED.lock().unwrap() =
         load("Exclude").unwrap_or_default().split('|').filter(|s| !s.is_empty()).map(|s| s.to_lowercase()).collect();
@@ -190,7 +192,7 @@ unsafe fn balloon(hwnd: HWND, title: &str, text: &str) {
     Shell_NotifyIconW(NIM_MODIFY, &n);
 }
 
-/// Remembers the app in front, so the panel can offer to exclude it. Shell windows
+/// Remembers the app in front, which automatic cleaning leaves alone. Shell windows
 /// are ignored because clicking the tray makes Explorer the front app.
 unsafe fn note_active_app() {
     let mut pid = 0;
@@ -249,6 +251,14 @@ unsafe fn cleaned(hwnd: HWND, before: u64, after: u64) {
     SetTimer(hwnd, FOLLOW_UP, MIN as u32, None);
 }
 
+/// A game, video or presentation fills the screen. Windows tracks this to hold back
+/// notifications, and it covers borderless windows as well as exclusive full screen.
+unsafe fn full_screen() -> bool {
+    let mut state = 0;
+    SHQueryUserNotificationState(&mut state) == 0
+        && [QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE].contains(&state)
+}
+
 unsafe fn tick(hwnd: HWND) {
     update_tray(hwnd, false);
     note_active_app();
@@ -257,8 +267,9 @@ unsafe fn tick(hwnd: HWND) {
         LOW_TICKS.store(0, Relaxed);
         return;
     }
-    // Low on two checks in a row, so a brief spike does not trigger a clean.
-    if LOW_TICKS.fetch_add(1, Relaxed) >= 1 && GetTickCount64() >= NEXT_AUTO.load(Relaxed) {
+    // Low on two checks in a row, so a brief spike does not trigger a clean. In full
+    // screen it waits, then cleans on the first check after leaving.
+    if LOW_TICKS.fetch_add(1, Relaxed) >= 1 && GetTickCount64() >= NEXT_AUTO.load(Relaxed) && !full_screen() {
         start_clean(hwnd, true);
     }
 }
@@ -295,7 +306,7 @@ pub unsafe fn command(hwnd: HWND, cmd: Cmd, app: &str) {
             let on = !NOTIFY.fetch_xor(true, Relaxed);
             save("Notify", if on { "1" } else { "0" });
         }
-        Cmd::Exclude => {
+        Cmd::Exclude(_) => {
             let mut list = EXCLUDED.lock().unwrap();
             match list.iter().position(|a| a == app) {
                 Some(i) => { list.remove(i); }
@@ -318,6 +329,7 @@ pub unsafe fn command(hwnd: HWND, cmd: Cmd, app: &str) {
             update::start(move || unsafe { PostMessageW(target as HWND, WM_UPDATE, 0, 0); });
         }
         Cmd::Exit => { DestroyWindow(hwnd); }
+        Cmd::Apps | Cmd::Back | Cmd::Keys | Cmd::KeysOff => {}
     }
 }
 
@@ -333,6 +345,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONUP | WM_RBUTTONUP => panel::toggle(hwnd),
             _ => {}
         },
+        WM_HOTKEY => start_clean(hwnd, false),
         WM_CLEANED => cleaned(hwnd, wp as u64, lp as u64),
         WM_SHOW_PANEL => panel::open(hwnd),
         WM_UPDATE => {
@@ -411,6 +424,7 @@ fn main() {
         TASKBAR_CREATED.store(msg, Relaxed);
         ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, null_mut());
         update_tray(hwnd, true);
+        hotkey::apply(hwnd);
         note_active_app();
         if args.iter().any(|a| a.eq_ignore_ascii_case("/updated")) {
             update::finish();
