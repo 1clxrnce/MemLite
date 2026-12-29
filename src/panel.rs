@@ -4,7 +4,7 @@
 //!
 //! The centrepiece is the machine's memory as 80 squares, filled column by column.
 //! Twenty columns make each one 5%, so the auto-clean level is a whole number of them.
-use crate::{clean, size, startup, w, Cmd, State};
+use crate::{clean, size, startup, update, w, Cmd, State};
 use std::{
     mem::size_of,
     ptr::{null, null_mut},
@@ -43,6 +43,7 @@ const BUTTON_TOP: f32 = 224.0;
 const ROWS_TOP: f32 = 288.0;
 const ROW: f32 = 40.0;
 const SEGMENT: f32 = 38.0;
+const UPDATE_WIDTH: f32 = 72.0;
 const CACHE_SHADE: f32 = 0.42;
 
 const REGULAR: &str = "Segoe UI Variable Text";
@@ -267,6 +268,7 @@ fn rows() -> Vec<(Cmd, &'static str, String)> {
     }
     r.push((Cmd::ToggleNotify, "\u{EA8F}", "Notify me after cleaning".into()));
     r.push((Cmd::ToggleStartup, "\u{E7F4}", "Start with Windows".into()));
+    r.push((Cmd::Update, "\u{E895}", update::status()));
     r
 }
 
@@ -282,6 +284,8 @@ fn targets() -> Vec<(Cmd, Box2)> {
             for (n, p) in [10, 15, 20, 25].into_iter().enumerate() {
                 t.push((Cmd::Level(p), Box2 { x: WIDTH - PAD - SEGMENT * (4 - n) as f32, y: y + 6.0, w: SEGMENT, h: 28.0 }));
             }
+        } else if let Cmd::Update = cmd {
+            t.push((cmd, Box2 { x: WIDTH - PAD - UPDATE_WIDTH, y: y + 6.0, w: UPDATE_WIDTH, h: 28.0 }));
         } else {
             t.push((cmd, Box2 { x: PAD - 10.0, y, w: WIDTH - 2.0 * PAD + 20.0, h: ROW }));
         }
@@ -383,6 +387,11 @@ unsafe fn draw(c: &mut Canvas) {
                 }
                 c.text("Clean now", label, px(14.0), SEMIBOLD, if st.busy { t.dim } else { t.on_accent }, DT_CENTER);
             }
+            Cmd::Update => {
+                let busy = update::busy();
+                c.fill(b2, 7.0 * s, t.text, if over && !busy { 0.15 } else { 0.08 });
+                c.text("Update", label, px(12.0), SEMIBOLD, if busy { t.dim } else { t.text }, DT_CENTER);
+            }
             Cmd::Level(p) => {
                 if p == 10 {
                     // Track and sliding thumb sit under all four choices.
@@ -423,7 +432,11 @@ unsafe fn draw(c: &mut Canvas) {
         if !icon.is_empty() {
             c.text(icon, rc(PAD, y, 20.0, ROW), px(16.0), ICONS, t.text, DT_LEFT);
         }
-        c.text(&label, rc(PAD + 32.0, y, if icon.is_empty() { 100.0 } else { 215.0 }, ROW), px(13.0), REGULAR, ink, DT_LEFT | DT_END_ELLIPSIS);
+        c.text(&label, rc(PAD + 32.0, y, match cmd {
+            Cmd::Level(_) => 100.0,
+            Cmd::Update => 188.0,
+            _ => 215.0,
+        }, ROW), px(13.0), REGULAR, ink, DT_LEFT | DT_END_ELLIPSIS);
     }
 }
 
@@ -465,6 +478,7 @@ pub unsafe fn open(owner: HWND) {
     HOVER.store(-1, Relaxed);
     FOCUS.store(-1, Relaxed);
     STARTS.store(startup::enabled(), Relaxed);
+    update::reset();
     *APP.lock().unwrap() = crate::ACTIVE_APP.lock().unwrap().clone();
 
     let st = crate::state();

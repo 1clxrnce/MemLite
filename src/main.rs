@@ -3,6 +3,7 @@
 mod clean;
 mod panel;
 mod startup;
+mod update;
 
 use std::{
     io::Write,
@@ -23,6 +24,7 @@ use windows_sys::Win32::{
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_CLEANED: u32 = WM_APP + 2;
 const WM_SHOW_PANEL: u32 = WM_APP + 3;
+const WM_UPDATE: u32 = WM_APP + 4;
 const TICK: usize = 1;
 const FOLLOW_UP: usize = 2;
 const MIN: u64 = 60_000;
@@ -33,7 +35,7 @@ const WORTHWHILE: i64 = 200 << 20;
 
 /// What the panel can ask for.
 #[derive(Clone, Copy)]
-pub enum Cmd { Clean, ToggleAuto, Level(u32), Exclude, ToggleNotify, ToggleStartup, Exit }
+pub enum Cmd { Clean, ToggleAuto, Level(u32), Exclude, ToggleNotify, ToggleStartup, Update, Exit }
 
 static AUTO_PCT: AtomicU32 = AtomicU32::new(15);
 static NOTIFY: AtomicBool = AtomicBool::new(true);
@@ -311,6 +313,10 @@ pub unsafe fn command(hwnd: HWND, cmd: Cmd, app: &str) {
                 balloon(hwnd, "Start with Windows", &e);
             }
         }
+        Cmd::Update => {
+            let target = hwnd as isize;
+            update::start(move || unsafe { PostMessageW(target as HWND, WM_UPDATE, 0, 0); });
+        }
         Cmd::Exit => { DestroyWindow(hwnd); }
     }
 }
@@ -329,6 +335,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         },
         WM_CLEANED => cleaned(hwnd, wp as u64, lp as u64),
         WM_SHOW_PANEL => panel::open(hwnd),
+        WM_UPDATE => {
+            panel::refresh();
+            if !panel::is_open() && !update::busy() {
+                balloon(hwnd, "MemLite update", &update::status());
+            }
+        }
         WM_DESTROY => {
             panel::close();
             Shell_NotifyIconW(NIM_DELETE, &nid(hwnd));
@@ -400,6 +412,10 @@ fn main() {
         ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, null_mut());
         update_tray(hwnd, true);
         note_active_app();
+        if args.iter().any(|a| a.eq_ignore_ascii_case("/updated")) {
+            update::finish();
+            *LAST.lock().unwrap() = format!("Updated to version {}", update::VERSION);
+        }
         // Every 5 s, but let Windows batch the wake-up with others to save battery.
         SetCoalescableTimer(hwnd, TICK, 5000, None, 1000);
         if !args.iter().any(|a| a.eq_ignore_ascii_case("/tray")) {

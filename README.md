@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  Free, 400 KB, for Windows 11. Nothing to install: just open it.<br>
+  Free, about 420 KB, for Windows 11. Nothing to install: just open it.<br>
   <a href="https://github.com/1clxrnce/MemLite/releases">All versions</a>
 </p>
 
@@ -22,6 +22,7 @@
 - **Shows you the result**, with your memory drawn as squares: in use, cache and empty.
 - **Cleans by itself** when memory runs low, without touching the app you're using.
 - **Stays small**, using about 2.5 MB of memory.
+- **Updates in one click**, with the Update button at the bottom of the panel.
 
 ## A real clean
 
@@ -87,7 +88,8 @@ The program is then at `target\release\MemLite.exe`.
 <details>
 <summary>Files, settings and removal</summary>
 
-- Each clean is recorded in `MemLite.log`, next to the program. MemLite makes no network connections.
+- Each clean is recorded in `MemLite.log`, next to the program.
+- MemLite only goes online when you click **Update**. It then checks this page for a newer version, downloads it and reopens.
 - **Start with Windows** copies MemLite to `C:\Program Files\MemLite` and adds a startup task.
 - To remove MemLite, turn that switch off, click **Exit**, then delete the program and that folder.
 

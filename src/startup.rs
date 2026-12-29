@@ -11,7 +11,6 @@ use windows_sys::Win32::{
 };
 
 const TASK: &str = "MemLite";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 unsafe fn from_wide(p: *const u16) -> String {
     let mut n = 0;
@@ -51,10 +50,14 @@ fn user_sid() -> Option<String> {
     }
 }
 
-fn schtasks(args: &[&str]) -> bool {
+pub fn system_dir() -> PathBuf {
     let mut buf = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), 260) } as usize;
-    Command::new(format!("{}\\schtasks.exe", String::from_utf16_lossy(&buf[..n])))
+    String::from_utf16_lossy(&buf[..n]).into()
+}
+
+fn schtasks(args: &[&str]) -> bool {
+    Command::new(system_dir().join("schtasks.exe"))
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .status()
@@ -77,7 +80,8 @@ pub fn disable() -> bool {
     schtasks(&["/Delete", "/TN", TASK, "/F"])
 }
 
-pub fn enable() -> Result<(), String> {
+/// Copies this exe to Program Files, unless it is already running from there.
+pub fn install() -> Result<PathBuf, String> {
     let dir = install_dir().ok_or("Program Files not found")?;
     let exe = dir.join("MemLite.exe");
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -85,6 +89,11 @@ pub fn enable() -> Result<(), String> {
     if !me.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy()) {
         std::fs::copy(&me, &exe).map_err(|e| format!("Could not copy to Program Files: {e}"))?;
     }
+    Ok(exe)
+}
+
+pub fn enable() -> Result<(), String> {
+    let exe = install()?;
     let sid = user_sid().ok_or("Could not read the current user")?;
     // Task defaults refuse to start on battery and kill the task after 3 days; override both.
     let xml = format!(
@@ -97,7 +106,7 @@ pub fn enable() -> Result<(), String> {
 </Task>"#,
         exe.display()
     );
-    let file = dir.join("task.xml");
+    let file = exe.with_file_name("task.xml");
     let bytes: Vec<u8> = std::iter::once(0xFEFFu16).chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
     let ok = schtasks(&["/Create", "/TN", TASK, "/XML", &file.to_string_lossy(), "/F"]);
