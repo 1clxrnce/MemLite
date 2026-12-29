@@ -49,7 +49,9 @@ const GRID_TOP: f32 = 106.0;
 const BUTTON_TOP: f32 = 224.0;
 const ROWS_TOP: f32 = 288.0;
 const ROW: f32 = 40.0;
-const SEGMENT: f32 = 38.0;
+/// Choices for when automatic cleaning starts: percent of memory still available.
+const LEVELS: [u32; 7] = [10, 15, 20, 25, 30, 40, 50];
+const SEGMENT: f32 = 24.5;
 const UPDATE_WIDTH: f32 = 72.0;
 const KEYS_WIDTH: f32 = 124.0;
 const HEIGHT: f32 = ROWS_TOP + 7.0 * ROW + 12.0;
@@ -235,6 +237,11 @@ fn switches(st: &State) -> [f32; 3] {
     [st.auto > 0, st.notify, STARTS.load(Relaxed)].map(|b| b as u8 as f32)
 }
 
+/// Where a level sits along the choices, which are not evenly spaced: 35 is at 4.5.
+fn place(level: f32) -> f32 {
+    LEVELS.windows(2).map(|w| ((level - w[0] as f32) / (w[1] - w[0]) as f32).clamp(0.0, 1.0)).sum()
+}
+
 /// Moves one frame closer to the real state. False once everything has arrived.
 unsafe fn step() -> bool {
     let st = crate::state();
@@ -270,7 +277,10 @@ fn scale() -> f32 {
 fn rows() -> Vec<(Cmd, &'static str, String)> {
     let mut r = vec![
         (Cmd::ToggleAuto, "\u{E823}", "Clean automatically".to_string()),
-        (Cmd::Level(0), "", "Start below".into()),
+        (Cmd::Level(0), "", match crate::state().auto {
+            0 => "Start below".into(),
+            p => format!("Start below {p}%"),
+        }),
     ];
     r.push((Cmd::Apps, "\u{E72E}", "Never clean".into()));
     let keys = match (ASKING.load(Relaxed), hotkey::taken()) {
@@ -302,8 +312,8 @@ fn targets() -> Vec<(Cmd, Box2)> {
     for (i, (cmd, ..)) in rows().into_iter().enumerate() {
         let y = ROWS_TOP + i as f32 * ROW;
         if let Cmd::Level(_) = cmd {
-            for (n, p) in [10, 15, 20, 25].into_iter().enumerate() {
-                t.push((Cmd::Level(p), Box2 { x: WIDTH - PAD - SEGMENT * (4 - n) as f32, y: y + 6.0, w: SEGMENT, h: 28.0 }));
+            for (n, p) in LEVELS.into_iter().enumerate() {
+                t.push((Cmd::Level(p), Box2 { x: WIDTH - PAD - SEGMENT * (LEVELS.len() - n) as f32, y: y + 6.0, w: SEGMENT, h: 28.0 }));
             }
         } else if let Cmd::Keys = cmd {
             let right = |x: f32, w: f32| Box2 { x: WIDTH - PAD - x, y: y + 6.0, w, h: 28.0 };
@@ -509,16 +519,16 @@ unsafe fn draw(c: &mut Canvas) {
                 c.text("\u{E76C}", rc(WIDTH - PAD - 14.0, b.y, 14.0, b.h), px(11.0), ICONS, t.dim, DT_RIGHT);
             }
             Cmd::Level(p) => {
-                if p == 10 {
-                    // Track and sliding thumb sit under all four choices.
-                    c.fill(bx(b.x, b.y, SEGMENT * 4.0, b.h), 7.0 * s, t.text, 0.08);
+                if p == LEVELS[0] {
+                    // Track and sliding thumb sit under all the choices.
+                    c.fill(bx(b.x, b.y, SEGMENT * LEVELS.len() as f32, b.h), 7.0 * s, t.text, 0.08);
                     if st.auto > 0 {
-                        c.fill(bx(b.x + 2.0 + SEGMENT * (a.level - 10.0) / 5.0, b.y + 2.0, SEGMENT - 4.0, b.h - 4.0), 5.0 * s, t.accent, 1.0);
+                        c.fill(bx(b.x + 2.0 + SEGMENT * place(a.level), b.y + 2.0, SEGMENT - 4.0, b.h - 4.0), 5.0 * s, t.accent, 1.0);
                     }
                 }
                 let picked = st.auto == p;
                 let ink = if picked { t.on_accent } else if over { t.text } else { t.dim };
-                c.text(&format!("{p}%"), label, px(12.0), if picked { SEMIBOLD } else { REGULAR }, ink, DT_CENTER);
+                c.text(&p.to_string(), label, px(12.0), if picked { SEMIBOLD } else { REGULAR }, ink, DT_CENTER);
             }
             _ => {
                 if over { c.fill(b2, 6.0 * s, t.text, 0.06) }
@@ -537,7 +547,7 @@ unsafe fn draw(c: &mut Canvas) {
             c.text(icon, rc(PAD, y, 20.0, ROW), px(16.0), ICONS, t.text, DT_LEFT);
         }
         c.text(&label, rc(PAD + 32.0, y, match cmd {
-            Cmd::Level(_) => 100.0,
+            Cmd::Level(_) => 95.0,
             Cmd::Update => 188.0,
             Cmd::Keys => 136.0,
             _ => 215.0,
@@ -796,4 +806,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumb_lands_on_each_level() {
+        for (i, p) in LEVELS.into_iter().enumerate() {
+            assert_eq!(place(p as f32), i as f32);
+        }
+        assert_eq!(place(35.0), 4.5);
+    }
 }
